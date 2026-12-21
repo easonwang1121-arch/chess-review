@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>西洋棋單機複盤原型（Book 開局庫＋貼紙＋方向鍵）</title>
+<title>西洋棋單機複盤（Stockfish NNUE＋Great＋箭頭＋橫向棋步）</title>
 <link rel="stylesheet" href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css">
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background: #1e1e1e; color: #eee; margin: 0; padding: 16px; display: flex; flex-direction: column; align-items: center; }
@@ -22,14 +22,15 @@
   }
   .eval-badge.pulse { transform: translate(-50%, -50%) scale(1.22); background: #4a7c59; }
 
-  /* 棋盤與落子貼紙層 */
+  /* 棋盤、最佳步箭頭層與落子標記層 */
   .board-wrap { position: relative; width: 360px; max-width: 82vw; aspect-ratio: 1 / 1; }
   #board { width: 100%; height: 100%; }
+  .arrow-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 8; }
   .sticker-layer { position: absolute; inset: 0; pointer-events: none; z-index: 10; }
   .board-sticker {
-    position: absolute; width: 22px; height: 22px; border-radius: 999px;
+    position: absolute; width: 24px; height: 24px; border-radius: 999px;
     display: flex; align-items: center; justify-content: center;
-    font-size: 11px; font-weight: 800; color: #fff;
+    font-size: 12px; font-weight: 800; color: #fff;
     box-shadow: 0 2px 6px rgba(0,0,0,0.45); border: 2px solid #1e1e1e;
     transform: translate(-15%, -15%);
   }
@@ -39,24 +40,32 @@
   button:disabled { background: #555; cursor: not-allowed; opacity: 0.7; }
   button.nav-btn { background: #3a3a3a; flex: 1; min-width: 84px; max-width: 120px; }
 
-  .sticker-toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; justify-content: center; background: #262626; padding: 8px 10px; border-radius: 6px; }
-  .sticker-toolbar span { font-size: 12px; color: #bbb; margin-right: 4px; }
-  .sticker-btn { padding: 5px 9px; font-size: 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.2); }
-
-  textarea { width: 100%; height: 110px; background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 6px; padding: 8px; box-sizing: border-box; font-family: monospace; font-size: 12px; }
-  .move-list { background: #262626; border-radius: 6px; padding: 12px; max-height: 220px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; }
-  .move-item { padding: 4px 8px; border-radius: 4px; background: #333; cursor: pointer; font-size: 14px; display: flex; align-items: center; gap: 5px; }
+  /* 單列橫向滾動棋步列，避免手機切步時整頁往下跳 */
+  .move-list {
+    background: #262626; border-radius: 6px; padding: 10px 12px;
+    display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 8px;
+    scrollbar-width: thin; -webkit-overflow-scrolling: touch;
+  }
+  .move-item {
+    flex: 0 0 auto; padding: 6px 10px; border-radius: 4px; background: #333;
+    cursor: pointer; font-size: 14px; display: flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
   .move-item.disabled { cursor: not-allowed; opacity: 0.65; }
   .move-item.active { outline: 2px solid #81b64c; background: #404040; }
 
   .badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; font-weight: 700; color: #fff; }
-  .Book { background: #9c6f44; }
+  .Alien { background: #7b2cbf; }
   .Brilliant { background: #1baca6; }
+  .Great { background: #2699c9; }
   .Best { background: #81b64c; }
+  .Book { background: #9c6f44; }
   .Good { background: #769656; }
   .Inaccuracy { background: #d4a017; color: #111; }
   .Mistake { background: #e58f2a; }
   .Blunder { background: #ca3431; }
+
+  .input-section { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+  textarea { width: 100%; height: 110px; background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 6px; padding: 8px; box-sizing: border-box; font-family: monospace; font-size: 12px; }
 
   @media (max-width: 600px) {
     .board-section { flex-direction: column; align-items: center; }
@@ -69,7 +78,37 @@
 <body>
 
 <div class="app-container">
-  <textarea id="pgn-input">[Event "Magnus Carlsen Chess Tour Finals"]
+  <div id="status" style="font-size: 13px; color: #aaa; text-align: center;">準備就緒</div>
+
+  <div class="board-section">
+    <div class="eval-bar-container" id="eval-bar">
+      <div class="eval-white" id="eval-white"></div>
+      <div class="eval-black" id="eval-black"></div>
+      <div class="eval-badge" id="eval-badge">0.0</div>
+    </div>
+    <div class="board-wrap">
+      <div id="board"></div>
+      <svg class="arrow-layer" id="arrow-layer" viewBox="0 0 8 8" aria-hidden="true">
+        <defs>
+          <marker id="best-arrow-head" markerWidth="2.8" markerHeight="2.8" refX="1.8" refY="1.4" orient="auto">
+            <path d="M0,0 L2.8,1.4 L0,2.8 z" fill="#46c86b"></path>
+          </marker>
+        </defs>
+      </svg>
+      <div class="sticker-layer" id="sticker-layer"></div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button id="btn-start" class="nav-btn" onclick="goToMove(-1)" disabled>⏮ 開局</button>
+    <button id="btn-prev" class="nav-btn" onclick="goToMove(currentMoveIdx - 1)" disabled>◀ 上一步</button>
+    <button id="btn-next" class="nav-btn" onclick="goToMove(currentMoveIdx + 1)" disabled>下一步 ▶</button>
+  </div>
+
+  <div class="move-list" id="move-list"></div>
+
+  <div class="input-section">
+    <textarea id="pgn-input">[Event "Magnus Carlsen Chess Tour Finals"]
 [Site "chess24.com"]
 [Date "2020.08.20"]
 [White "Hikaru Nakamura"]
@@ -103,42 +142,8 @@
 63. Qe5 Bc8 64. Kc4 Rb6
 65. Kc5 Kb8 66. Qe8 Rd6
 67. Qf8 Rb6 1/2-1/2</textarea>
-
-  <div style="display: flex; gap: 8px;">
-    <button id="analyze-btn" style="flex: 1;">開始引擎分析 (Stockfish + 開局庫)</button>
+    <button id="analyze-btn" style="width: 100%;">開始引擎分析 (Stockfish NNUE)</button>
   </div>
-  <div id="status" style="font-size: 13px; color: #aaa; text-align: center;">準備就緒</div>
-
-  <div class="board-section">
-    <div class="eval-bar-container" id="eval-bar">
-      <div class="eval-white" id="eval-white"></div>
-      <div class="eval-black" id="eval-black"></div>
-      <div class="eval-badge" id="eval-badge">0.0</div>
-    </div>
-    <div class="board-wrap">
-      <div id="board"></div>
-      <div class="sticker-layer" id="sticker-layer"></div>
-    </div>
-  </div>
-
-  <div class="sticker-toolbar" id="sticker-toolbar">
-    <span>貼貼紙（套用至目前步）：</span>
-    <button class="sticker-btn Book" onclick="setManualSticker('Book')">📖 開局</button>
-    <button class="sticker-btn Brilliant" onclick="setManualSticker('Brilliant')">!! 妙手</button>
-    <button class="sticker-btn Best" onclick="setManualSticker('Best')">★ 最佳</button>
-    <button class="sticker-btn Good" onclick="setManualSticker('Good')">✓ 穩健</button>
-    <button class="sticker-btn Inaccuracy" onclick="setManualSticker('Inaccuracy')">?! 不精確</button>
-    <button class="sticker-btn Mistake" onclick="setManualSticker('Mistake')">? 失誤</button>
-    <button class="sticker-btn Blunder" onclick="setManualSticker('Blunder')">?? 漏著</button>
-  </div>
-
-  <div class="controls">
-    <button id="btn-start" class="nav-btn" onclick="goToMove(-1)" disabled>⏮ 開局</button>
-    <button id="btn-prev" class="nav-btn" onclick="goToMove(currentMoveIdx - 1)" disabled>◀ 上一步</button>
-    <button id="btn-next" class="nav-btn" onclick="goToMove(currentMoveIdx + 1)" disabled>下一步 ▶</button>
-  </div>
-
-  <div class="move-list" id="move-list"></div>
 </div>
 
 <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
@@ -147,9 +152,11 @@
 
 <script>
   const STICKER_META = {
-    Book:       { symbol: '📖', cls: 'Book' },
+    Alien:      { symbol: '👽', cls: 'Alien' },
     Brilliant:  { symbol: '!!', cls: 'Brilliant' },
+    Great:      { symbol: '!',  cls: 'Great' },
     Best:       { symbol: '★',  cls: 'Best' },
+    Book:       { symbol: '📖', cls: 'Book' },
     Good:       { symbol: '✓',  cls: 'Good' },
     Inaccuracy: { symbol: '?!', cls: 'Inaccuracy' },
     Mistake:    { symbol: '?',  cls: 'Mistake' },
@@ -160,8 +167,44 @@
     ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'Nf6'],
     ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'Nf6', 'd3', 'Bc5', 'Bxc6', 'dxc6', 'Nbd2', 'Be6'],
     ['e4', 'c5', 'Nf3', 'd6', 'd4', 'cxd4', 'Nxd4', 'Nf6', 'Nc3', 'a6'],
-    ['d4', 'd5', 'c4', 'e6', 'Nc3', 'Nf6']
+    ['d4', 'd5', 'c4', 'e6', 'Nc3', 'Nf6'],
+    ['e4', 'e5', 'Nf3', 'Nc6', 'Nc3', 'Nf6', 'Ng5']
   ];
+
+  function isAlienGambitFork(move, chessAfterMove) {
+    if (!move || move.color !== 'w' || move.piece !== 'n' || move.to !== 'f7') {
+      return false;
+    }
+    const d8 = chessAfterMove.get('d8');
+    const h8 = chessAfterMove.get('h8');
+    const e8 = chessAfterMove.get('e8');
+
+    const forksQueenAndRook =
+      d8 && d8.color === 'b' && d8.type === 'q' &&
+      h8 && h8.color === 'b' && h8.type === 'r';
+    const kingOnE8 = e8 && e8.color === 'b' && e8.type === 'k';
+
+    return Boolean(forksQueenAndRook && kingOnE8);
+  }
+
+  function normalizePgn(rawText) {
+    if (!rawText) return '';
+    let text = rawText.replace(/\r\n?/g, '\n').trim();
+
+    const firstMoveMatch = text.match(/(?:^|[\s\]])(1\.\s*(?:[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?|O-O(?:-O)?)[+#]?)/);
+    if (firstMoveMatch) {
+      const startIdx = firstMoveMatch.index + firstMoveMatch[0].indexOf('1.');
+      text = text.slice(startIdx);
+    }
+
+    text = text
+      .replace(/\{[^}]*\}/g, ' ')
+      .replace(/\n+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    return text;
+  }
 
   function isBookMove(sanHistorySoFar) {
     return OPENING_BOOK_LINES.some((line) => {
@@ -179,6 +222,7 @@
   let currentMoveIdx = -1;
   let lastEvalText = null;
   let stockfish = null;
+  let engineLabel = 'Stockfish';
   let isAnalyzing = false;
   let analysisCompleted = false;
 
@@ -187,9 +231,6 @@
     document.getElementById('btn-start').disabled = locked;
     document.getElementById('btn-prev').disabled = locked || currentMoveIdx <= -1;
     document.getElementById('btn-next').disabled = locked || currentMoveIdx >= gameHistory.length - 1;
-    document.querySelectorAll('.sticker-btn').forEach((btn) => {
-      btn.disabled = locked;
-    });
     document.querySelectorAll('.move-item').forEach((el) => {
       el.classList.toggle('disabled', locked);
     });
@@ -197,13 +238,55 @@
 
   async function initStockfish() {
     if (stockfish) return;
-    const res = await fetch('https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js');
-    const code = await res.text();
-    const blob = new Blob([code], { type: 'application/javascript' });
-    stockfish = new Worker(URL.createObjectURL(blob));
+
+    const candidates = [
+      {
+        name: 'Stockfish 16.1 NNUE',
+        url: 'https://cdn.jsdelivr.net/npm/stockfish.js@0.10.0/stockfish-nnue-16-single.js'
+      },
+      {
+        name: 'Stockfish 16 NNUE',
+        url: 'https://unpkg.com/stockfish.js@0.10.0/stockfish-nnue-16-single.js'
+      },
+      {
+        name: 'Stockfish 10 (備援)',
+        url: 'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js'
+      }
+    ];
+
+    for (const candidate of candidates) {
+      try {
+        const res = await fetch(candidate.url);
+        if (!res.ok) continue;
+        const code = await res.text();
+        const blob = new Blob([code], { type: 'application/javascript' });
+        const worker = new Worker(URL.createObjectURL(blob));
+
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('UCI timeout')), 6000);
+          const onReady = (e) => {
+            if (typeof e.data === 'string' && e.data.includes('uciok')) {
+              clearTimeout(timer);
+              worker.removeEventListener('message', onReady);
+              resolve();
+            }
+          };
+          worker.addEventListener('message', onReady);
+          worker.postMessage('uci');
+        });
+
+        stockfish = worker;
+        engineLabel = candidate.name;
+        return;
+      } catch (err) {
+        console.warn(`載入 ${candidate.name} 失敗，嘗試下一個來源...`, err);
+      }
+    }
+
+    throw new Error('所有引擎 CDN 皆無法載入');
   }
 
-  function evaluatePosition(fen, depth = 10) {
+  function evaluatePosition(fen, depth = 11) {
     return new Promise((resolve) => {
       let score = 0;
       let isMate = false;
@@ -236,10 +319,19 @@
     });
   }
 
-  function classifyMove(prevEval, currEval, isWhiteMove, playedUci, engineBestUci, sanHistorySoFar) {
+  function classifyMove(prevEval, currEval, move, chessAfterMove, playedUci, engineBestUci, sanHistorySoFar) {
+    if (isAlienGambitFork(move, chessAfterMove)) return 'Alien';
     if (isBookMove(sanHistorySoFar)) return 'Book';
-    if (playedUci === engineBestUci) return 'Best';
+
+    const isWhiteMove = move.color === 'w';
     const loss = isWhiteMove ? (prevEval.score - currEval.score) : (currEval.score - prevEval.score);
+    const gain = -loss;
+
+    if (playedUci === engineBestUci) {
+      if (move.captured && gain >= 150) return 'Brilliant';
+      if (gain >= 80 || Math.abs(currEval.score) >= 250) return 'Great';
+      return 'Best';
+    }
     if (loss <= 20) return 'Best';
     if (loss <= 60) return 'Good';
     if (loss <= 120) return 'Inaccuracy';
@@ -267,11 +359,16 @@
     if (isAnalyzing) return;
     const btn = document.getElementById('analyze-btn');
     const status = document.getElementById('status');
-    const pgn = document.getElementById('pgn-input').value;
+    const rawPgn = document.getElementById('pgn-input').value;
 
     const chess = new Chess();
-    if (!chess.load_pgn(pgn)) {
-      alert('PGN 格式有誤，請檢查貼上的內容！');
+    const cleanedPgn = normalizePgn(rawPgn);
+    let loaded = chess.load_pgn(cleanedPgn);
+    if (!loaded || chess.history().length === 0) {
+      loaded = chess.load_pgn(rawPgn);
+    }
+    if (!loaded || chess.history().length === 0) {
+      alert('找不到有效的棋步，請確認內容包含從「1.」開始的走法！');
       return;
     }
 
@@ -281,7 +378,7 @@
     currentMoveIdx = -1;
     btn.disabled = true;
     syncNavLock();
-    status.innerText = '正在載入 Stockfish 引擎...';
+    status.innerText = '正在載入現代 Stockfish NNUE 引擎...';
 
     try {
       await initStockfish();
@@ -290,19 +387,18 @@
       chess.reset();
       const sanHistorySoFar = [];
 
-      let prevEval = await evaluatePosition(chess.fen(), 10);
+      let prevEval = await evaluatePosition(chess.fen(), 11);
 
       for (let i = 0; i < moves.length; i++) {
-        status.innerText = `正在分析第 ${i + 1} / ${moves.length} 步（分析完成前已鎖定翻頁）...`;
+        status.innerText = `[${engineLabel}] 正在分析第 ${i + 1} / ${moves.length} 步（分析完成前已鎖定翻頁）...`;
         const m = moves[i];
         const playedUci = m.from + m.to + (m.promotion || '');
-        const isWhite = m.color === 'w';
 
         chess.move(m);
         sanHistorySoFar.push(m.san);
         const currFen = chess.fen();
-        const currEval = await evaluatePosition(currFen, 10);
-        const label = classifyMove(prevEval, currEval, isWhite, playedUci, prevEval.bestMove, sanHistorySoFar);
+        const currEval = await evaluatePosition(currFen, 11);
+        const label = classifyMove(prevEval, currEval, m, chess, playedUci, prevEval.bestMove, sanHistorySoFar);
 
         gameHistory.push({
           moveNumber: Math.floor(i / 2) + 1,
@@ -319,11 +415,11 @@
       }
 
       analysisCompleted = true;
-      status.innerText = '分析完成！可用 ← / → 方向鍵或按鈕翻頁';
+      status.innerText = `分析完成（引擎：${engineLabel}）！可用 ← / → 方向鍵或按鈕翻頁`;
       renderMoveList();
       goToMove(0);
     } catch (err) {
-      status.innerText = '分析發生錯誤，請重新嘗試';
+      status.innerText = '分析發生錯誤，請檢查網路連線後重試';
       console.error(err);
     } finally {
       isAnalyzing = false;
@@ -331,18 +427,6 @@
       syncNavLock();
     }
   });
-
-  function setManualSticker(label) {
-    if (isAnalyzing || !analysisCompleted || currentMoveIdx < 0 || currentMoveIdx >= gameHistory.length) {
-      alert('請先完成分析並選擇某一步棋再貼貼紙。');
-      return;
-    }
-    gameHistory[currentMoveIdx].label = label;
-    renderMoveList();
-    renderBoardSticker(gameHistory[currentMoveIdx]);
-    highlightActiveMove(currentMoveIdx);
-    syncNavLock();
-  }
 
   function renderMoveList() {
     const container = document.getElementById('move-list');
@@ -361,12 +445,54 @@
   }
 
   function highlightActiveMove(idx) {
+    const container = document.getElementById('move-list');
     document.querySelectorAll('.move-item').forEach(el => el.classList.remove('active'));
     const activeEl = document.getElementById(`move-${idx}`);
-    if (activeEl) {
+    if (activeEl && container) {
       activeEl.classList.add('active');
-      activeEl.scrollIntoView({ block: 'nearest' });
+      const targetLeft = activeEl.offsetLeft - (container.clientWidth - activeEl.clientWidth) / 2;
+      container.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
     }
+  }
+
+  function squareToCoords(sq) {
+    if (!sq || sq.length < 2) return null;
+    const files = ['a','b','c','d','e','f','g','h'];
+    const col = files.indexOf(sq[0]);
+    const rank = parseInt(sq[1], 10);
+    if (col < 0 || isNaN(rank) || rank < 1 || rank > 8) return null;
+    return { x: col + 0.5, y: 8 - rank + 0.5 };
+  }
+
+  function renderBestMoveArrow(uci) {
+    const svg = document.getElementById('arrow-layer');
+    const defs = svg.querySelector('defs');
+    svg.innerHTML = '';
+    if (defs) svg.appendChild(defs);
+
+    if (!uci || uci.length < 4) return;
+    const from = squareToCoords(uci.slice(0, 2));
+    const to = squareToCoords(uci.slice(2, 4));
+    if (!from || !to) return;
+
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const shorten = 0.24;
+    const x2 = to.x - (dx / len) * shorten;
+    const y2 = to.y - (dy / len) * shorten;
+
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', from.x);
+    line.setAttribute('y1', from.y);
+    line.setAttribute('x2', x2);
+    line.setAttribute('y2', y2);
+    line.setAttribute('stroke', '#46c86b');
+    line.setAttribute('stroke-width', '0.18');
+    line.setAttribute('stroke-linecap', 'round');
+    line.setAttribute('opacity', '0.88');
+    line.setAttribute('marker-end', 'url(#best-arrow-head)');
+    svg.appendChild(line);
   }
 
   function renderBoardSticker(data) {
@@ -396,6 +522,7 @@
     if (idx === -1) {
       board.position('start');
       document.getElementById('sticker-layer').innerHTML = '';
+      renderBestMoveArrow('');
       updateEvalBar({ score: 0, isMate: false, mateIn: 0 });
       document.querySelectorAll('.move-item').forEach(el => el.classList.remove('active'));
       syncNavLock();
@@ -404,6 +531,7 @@
 
     const data = gameHistory[idx];
     board.position(data.fen);
+    renderBestMoveArrow(data.recommendedBestMove);
     renderBoardSticker(data);
     updateEvalBar(data.eval);
     highlightActiveMove(idx);
