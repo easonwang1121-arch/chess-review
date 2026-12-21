@@ -286,12 +286,42 @@
     throw new Error('所有引擎 CDN 皆無法載入');
   }
 
-  function evaluatePosition(fen, depth = 11) {
+  function evaluatePosition(fen, depth = 11, timeoutMs = 5000) {
+    const turn = fen.split(' ')[1];
+    const posCheck = new Chess(fen);
+    if (posCheck.game_over()) {
+      let score = 0;
+      let isMate = false;
+      let mateIn = 0;
+      if (posCheck.in_checkmate()) {
+        isMate = true;
+        mateIn = turn === 'w' ? -1 : 1;
+        score = turn === 'w' ? -10000 : 10000;
+      }
+      return Promise.resolve({ score, isMate, mateIn, bestMove: '' });
+    }
+
     return new Promise((resolve) => {
       let score = 0;
       let isMate = false;
       let mateIn = 0;
       let bestMove = '';
+      let settled = false;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        stockfish.removeEventListener('message', listener);
+        const whiteScore = turn === 'w' ? score : -score;
+        const whiteMate = turn === 'w' ? mateIn : -mateIn;
+        resolve({ score: whiteScore, isMate, mateIn: whiteMate, bestMove });
+      };
+
+      const timer = setTimeout(() => {
+        stockfish.postMessage('stop');
+        setTimeout(finish, 150);
+      }, timeoutMs);
 
       const listener = (e) => {
         const line = e.data;
@@ -305,15 +335,12 @@
         }
         if (line.startsWith('bestmove')) {
           bestMove = line.split(' ')[1] || '';
-          stockfish.removeEventListener('message', listener);
-          const turn = fen.split(' ')[1];
-          const whiteScore = turn === 'w' ? score : -score;
-          const whiteMate = turn === 'w' ? mateIn : -mateIn;
-          resolve({ score: whiteScore, isMate, mateIn: whiteMate, bestMove });
+          finish();
         }
       };
 
       stockfish.addEventListener('message', listener);
+      stockfish.postMessage('stop');
       stockfish.postMessage(`position fen ${fen}`);
       stockfish.postMessage(`go depth ${depth}`);
     });
@@ -390,7 +417,7 @@
       let prevEval = await evaluatePosition(chess.fen(), 11);
 
       for (let i = 0; i < moves.length; i++) {
-        status.innerText = `[${engineLabel}] 正在分析第 ${i + 1} / ${moves.length} 步（分析完成前已鎖定翻頁）...`;
+        status.innerText = `[${engineLabel}] 正在分析第 ${i + 1} / ${moves.length} 半步（分析完成前已鎖定翻頁）...`;
         const m = moves[i];
         const playedUci = m.from + m.to + (m.promotion || '');
 
