@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>西洋棋單機複盤（對稱評級＋Great＋箭頭＋橫向棋步）</title>
+<title>西洋棋單機複盤（Win% 評級＋MultiPV 唯一解＋箭頭）</title>
 <link rel="stylesheet" href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css">
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background: #1e1e1e; color: #eee; margin: 0; padding: 16px; display: flex; flex-direction: column; align-items: center; }
@@ -106,7 +106,7 @@
 
   <div class="input-section">
     <textarea id="pgn-input">1. e4 e5 2. Nf3 Nc6 3. Nc3 Nf6 4. Ng5 h6 5. Nxf7 Kxf7</textarea>
-    <button id="analyze-btn" style="width: 100%;">開始引擎分析</button>
+    <button id="analyze-btn" style="width: 100%;">開始引擎分析 (Win% + MultiPV)</button>
   </div>
 </div>
 
@@ -136,6 +136,7 @@
   ];
 
   const SEARCH_DEPTH = 9;
+  let activeMultiPV = 1;
 
   function isAlienGambitFork(move, chessAfterMove) {
     if (!move || move.color !== 'w' || move.piece !== 'n' || move.to !== 'f7') {
@@ -225,14 +226,23 @@
 
       stockfish = worker;
       engineLabel = candidate.name;
+      activeMultiPV = 1;
       return;
     }
 
     throw new Error('引擎載入失敗');
   }
 
-  function evaluatePosition(fen, depth = SEARCH_DEPTH, timeoutMs = 4500) {
+  function setMultiPV(pvCount) {
+    if (!stockfish || activeMultiPV === pvCount) return;
+    activeMultiPV = pvCount;
+    stockfish.postMessage(`setoption name MultiPV value ${pvCount}`);
+  }
+
+  // 評估局面；multipv=2 時會一併回傳第 2 名走法與其白方視角分數，用於計算唯一解差距
+  function evaluatePosition(fen, depth = SEARCH_DEPTH, timeoutMs = 4500, multipv = 1) {
     const turn = fen.split(' ')[1];
+    const sign = turn === 'w' ? 1 : -1;
     const posCheck = new Chess(fen);
     if (posCheck.game_over()) {
       let score = 0;
@@ -243,13 +253,13 @@
         mateIn = turn === 'w' ? -1 : 1;
         score = turn === 'w' ? -10000 : 10000;
       }
-      return Promise.resolve({ score, isMate, mateIn, bestMove: '' });
+      return Promise.resolve({ score, isMate, mateIn, bestMove: '', secondScore: null, secondMove: '' });
     }
 
+    setMultiPV(multipv);
+
     return new Promise((resolve) => {
-      let score = 0;
-      let isMate = false;
-      let mateIn = 0;
+      const pvMap = new Map();
       let bestMove = '';
       let settled = false;
 
@@ -258,9 +268,19 @@
         settled = true;
         clearTimeout(timer);
         stockfish.removeEventListener('message', listener);
-        const whiteScore = turn === 'w' ? score : -score;
-        const whiteMate = turn === 'w' ? mateIn : -mateIn;
-        resolve({ score: whiteScore, isMate, mateIn: whiteMate, bestMove });
+
+        const pv1 = pvMap.get(1) || { score: 0, isMate: false, mateIn: 0, move: '' };
+        const pv2 = pvMap.get(2) || null;
+        const resolvedBest = bestMove || pv1.move || '';
+
+        resolve({
+          score: pv1.score * sign,
+          isMate: pv1.isMate,
+          mateIn: pv1.mateIn * sign,
+          bestMove: resolvedBest,
+          secondScore: pv2 ? pv2.score * sign : null,
+          secondMove: pv2 ? pv2.move : ''
+        });
       };
 
       const timer = setTimeout(() => {
@@ -271,13 +291,29 @@
       const listener = (e) => {
         const line = e.data;
         if (typeof line !== 'string') return;
-        if (line.includes('score cp ')) {
-          const match = line.match(/score cp (-?\d+)/);
-          if (match) { score = parseInt(match[1], 10); isMate = false; }
-        } else if (line.includes('score mate ')) {
-          const match = line.match(/score mate (-?\d+)/);
-          if (match) { mateIn = parseInt(match[1], 10); isMate = true; score = mateIn > 0 ? 10000 : -10000; }
+
+        if (line.startsWith('info ') && line.includes(' score ')) {
+          const pvMatch = line.match(/\bmultipv (\d+)/);
+          const pvIdx = pvMatch ? parseInt(pvMatch[1], 10) : 1;
+          const cpMatch = line.match(/\bscore cp (-?\d+)/);
+          const mateMatch = line.match(/\bscore mate (-?\d+)/);
+          const pvMoveMatch = line.match(/\bpv ([a-h][1-8][a-h][1-8][qrbn]?)/);
+
+          const entry = pvMap.get(pvIdx) || { score: 0, isMate: false, mateIn: 0, move: '' };
+          if (cpMatch) {
+            entry.score = parseInt(cpMatch[1], 10);
+            entry.isMate = false;
+            entry.mateIn = 0;
+          } else if (mateMatch) {
+            const m = parseInt(mateMatch[1], 10);
+            entry.isMate = true;
+            entry.mateIn = m;
+            entry.score = m > 0 ? 10000 : -10000;
+          }
+          if (pvMoveMatch) entry.move = pvMoveMatch[1];
+          pvMap.set(pvIdx, entry);
         }
+
         if (line.startsWith('bestmove')) {
           bestMove = line.split(' ')[1] || '';
           finish();
@@ -291,25 +327,49 @@
     });
   }
 
-  function classifyMove(prevEval, currEval, move, chessAfterMove, playedUci, engineBestUci, sanHistorySoFar) {
+  function evalToWhitePercent(evalData) {
+    if (evalData.isMate) return evalData.mateIn > 0 ? 98 : 2;
+    const pawns = evalData.score / 100;
+    const pct = 50 + 50 * (2 / (1 + Math.exp(-0.35 * pawns)) - 1);
+    return Math.max(4, Math.min(96, pct));
+  }
+
+  function scoreToMoverWinPercent(scoreWhitePerspective, color) {
+    const moverScore = color === 'w' ? scoreWhitePerspective : -scoreWhitePerspective;
+    return evalToWhitePercent({ score: moverScore, isMate: false, mateIn: 0 });
+  }
+
+  // 以勝率差（Win% Loss）為主，搭配 MultiPV=2 唯一解判定 Great (!)
+  function classifyMove(prevEval, currEval, move, chessAfterMove, playedUci, sanHistorySoFar) {
     if (isAlienGambitFork(move, chessAfterMove)) return 'Alien';
     if (isBookMove(sanHistorySoFar)) return 'Book';
 
-    const sign = move.color === 'w' ? 1 : -1;
-    const myPrev = prevEval.score * sign;
-    const myCurr = currEval.score * sign;
-    const loss = myPrev - myCurr;
-    const gain = myCurr - myPrev;
+    const prevWin = evalToWhitePercent(prevEval);
+    const currWin = evalToWhitePercent(currEval);
+    const moverPrevWin = move.color === 'w' ? prevWin : (100 - prevWin);
+    const moverCurrWin = move.color === 'w' ? currWin : (100 - currWin);
+    const winLoss = moverPrevWin - moverCurrWin;
 
-    if (playedUci === engineBestUci) {
-      if (move.captured && gain >= 150 && myCurr >= 50) return 'Brilliant';
-      if ((gain >= 80 && myCurr >= -50) || myCurr >= 250) return 'Great';
-      return 'Best';
+    const bestUci = prevEval.bestMove;
+    const isBestMove = Boolean(bestUci && playedUci === bestUci);
+
+    let gapPct = 0;
+    if (prevEval.secondScore !== null) {
+      const pv1Win = scoreToMoverWinPercent(prevEval.score, move.color);
+      const pv2Win = scoreToMoverWinPercent(prevEval.secondScore, move.color);
+      gapPct = pv1Win - pv2Win;
     }
-    if (loss <= 20) return 'Best';
-    if (loss <= 60) return 'Good';
-    if (loss <= 120) return 'Inaccuracy';
-    if (loss <= 250) return 'Mistake';
+
+    if (isBestMove) {
+      if (move.captured && moverCurrWin >= 55 && gapPct >= 10) return 'Brilliant';
+      if (gapPct >= 14 && moverCurrWin >= 45) return 'Great';
+      if (winLoss <= 2.5) return 'Best';
+    }
+
+    if (winLoss <= 2.5) return 'Best';
+    if (winLoss <= 6.0) return 'Good';
+    if (winLoss <= 12.0) return 'Inaccuracy';
+    if (winLoss <= 20.0) return 'Mistake';
     return 'Blunder';
   }
 
@@ -320,13 +380,6 @@
     }
     const pawns = evalData.score / 100;
     return (pawns >= 0 ? '+' : '') + pawns.toFixed(1);
-  }
-
-  function evalToWhitePercent(evalData) {
-    if (evalData.isMate) return evalData.mateIn > 0 ? 98 : 2;
-    const pawns = evalData.score / 100;
-    const pct = 50 + 50 * (2 / (1 + Math.exp(-0.35 * pawns)) - 1);
-    return Math.max(4, Math.min(96, pct));
   }
 
   document.getElementById('analyze-btn').addEventListener('click', async () => {
@@ -360,7 +413,7 @@
       const moves = chess.history({ verbose: true });
       chess.reset();
       const sanHistorySoFar = [];
-      let prevEval = await evaluatePosition(chess.fen(), SEARCH_DEPTH);
+      let prevEval = await evaluatePosition(chess.fen(), SEARCH_DEPTH, 4500, 2);
 
       for (let i = 0; i < moves.length; i++) {
         status.innerText = `[${engineLabel}] 正在分析第 ${i + 1} / ${moves.length} 半步（完成前已鎖定翻頁）...`;
@@ -370,8 +423,9 @@
         chess.move(m);
         sanHistorySoFar.push(m.san);
         const currFen = chess.fen();
-        const currEval = await evaluatePosition(currFen, SEARCH_DEPTH);
-        const label = classifyMove(prevEval, currEval, m, chess, playedUci, prevEval.bestMove, sanHistorySoFar);
+        const nextIsEnd = i === moves.length - 1;
+        const currEval = await evaluatePosition(currFen, SEARCH_DEPTH, 4500, nextIsEnd ? 1 : 2);
+        const label = classifyMove(prevEval, currEval, m, chess, playedUci, sanHistorySoFar);
 
         gameHistory.push({
           moveNumber: Math.floor(i / 2) + 1,
@@ -387,8 +441,9 @@
         prevEval = currEval;
       }
 
+      setMultiPV(1);
       analysisCompleted = true;
-      status.innerText = `分析完成（引擎：${engineLabel}）！可用 ← / → 方向鍵或按鈕翻頁`;
+      status.innerText = `分析完成（引擎：${engineLabel}・Win% + MultiPV）！可用 ← / → 方向鍵或按鈕翻頁`;
       renderMoveList();
       goToMove(0);
     } catch (err) {
