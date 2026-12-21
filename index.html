@@ -3,14 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>西洋棋單機複盤（Stockfish NNUE＋Great＋箭頭＋橫向棋步）</title>
+<title>西洋棋單機複盤（穩定引擎＋Great＋箭頭＋橫向棋步）</title>
 <link rel="stylesheet" href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css">
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background: #1e1e1e; color: #eee; margin: 0; padding: 16px; display: flex; flex-direction: column; align-items: center; }
   .app-container { max-width: 820px; width: 100%; display: flex; flex-direction: column; gap: 14px; }
   .board-section { display: flex; gap: 12px; align-items: stretch; justify-content: center; }
 
-  /* 局勢評估長條圖 (Eval Bar) */
   .eval-bar-container { width: 36px; background: #262421; border-radius: 6px; overflow: hidden; display: flex; flex-direction: column; position: relative; border: 1px solid #555; }
   .eval-white { background: #f0f0f0; width: 100%; height: 50%; transition: height 0.25s ease; }
   .eval-black { background: #262421; width: 100%; flex: 1; }
@@ -22,7 +21,6 @@
   }
   .eval-badge.pulse { transform: translate(-50%, -50%) scale(1.22); background: #4a7c59; }
 
-  /* 棋盤、最佳步箭頭層與落子標記層 */
   .board-wrap { position: relative; width: 360px; max-width: 82vw; aspect-ratio: 1 / 1; }
   #board { width: 100%; height: 100%; }
   .arrow-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 8; }
@@ -40,7 +38,6 @@
   button:disabled { background: #555; cursor: not-allowed; opacity: 0.7; }
   button.nav-btn { background: #3a3a3a; flex: 1; min-width: 84px; max-width: 120px; }
 
-  /* 單列橫向滾動棋步列，避免手機切步時整頁往下跳 */
   .move-list {
     background: #262626; border-radius: 6px; padding: 10px 12px;
     display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 8px;
@@ -108,41 +105,8 @@
   <div class="move-list" id="move-list"></div>
 
   <div class="input-section">
-    <textarea id="pgn-input">[Event "Magnus Carlsen Chess Tour Finals"]
-[Site "chess24.com"]
-[Date "2020.08.20"]
-[White "Hikaru Nakamura"]
-[Black "Magnus Carlsen"]
-[Result "1/2-1/2"]
-[Round "Final Armageddon"]
-[ECO "C65"]
-
-1. e4 e5 2. Nf3 Nc6 3. Bb5 Nf6
-4. d3 Bc5 5. Bxc6 dxc6 6. Nbd2 Be6
-7. h3 Nd7 8. Nf1 f6 9. g4 Qe7
-10. Ng3 O-O-O 11. Qe2 Kb8 12. a3 Bb6
-13. Be3 Nf8 14. O-O-O Ng6 15. Nh5 Bxe3+
-16. Qxe3 c5 17. Nd2 b6 18. Nb1 Nh4
-19. Rhg1 g5 20. Nc3 Ng6 21. Kb1 Nf4
-22. Nxf4 gxf4 23. Qe2 h5 24. f3 hxg4
-25. hxg4 Rh3 26. Rg2 Rdh8 27. Rdg1 Rh1
-28. b3 c4 29. dxc4 Qxa3 30. g5 fxg5
-31. Rxg5 a5 32. Qd3 Kb7 33. Rg7 Rxg1+
-34. Rxg1 Rh7 35. Na4 Qd6 36. Qc3 Bd7
-37. Nb2 Rh3 38. Rd1 Qe7 39. Nd3 Rxf3
-40. Qxe5 Rxd3 41. Qxe7 Rxd1+
-42. Kb2 Bc6 43. e5 f3 44. Qf6 Rd2
-45. e6 f2 46. e7 Re2 47. Qf7 Rxe7
-48. Qxf2 Rg7 49. Qf4 Rg2 50. Qe5 Rg6
-51. c3 Rg2+ 52. Kc1 Rg4
-53. Qe6 Re4 54. Qf7 Re1+ 55. Kd2 Re4
-56. b4 axb4 57. cxb4 b5 58. cxb5 Bxb5
-59. Qd5+ Bc6 60. Qc5 Re6
-61. Kc3 Rd6 62. b5 Bd7
-63. Qe5 Bc8 64. Kc4 Rb6
-65. Kc5 Kb8 66. Qe8 Rd6
-67. Qf8 Rb6 1/2-1/2</textarea>
-    <button id="analyze-btn" style="width: 100%;">開始引擎分析 (Stockfish NNUE)</button>
+    <textarea id="pgn-input">1. e4 e5 2. Nf3 Nc6 3. Nc3 Nf6 4. Ng5 h6 5. Nxf7 Kxf7</textarea>
+    <button id="analyze-btn" style="width: 100%;">開始引擎分析</button>
   </div>
 </div>
 
@@ -171,6 +135,8 @@
     ['e4', 'e5', 'Nf3', 'Nc6', 'Nc3', 'Nf6', 'Ng5']
   ];
 
+  const SEARCH_DEPTH = 9;
+
   function isAlienGambitFork(move, chessAfterMove) {
     if (!move || move.color !== 'w' || move.piece !== 'n' || move.to !== 'f7') {
       return false;
@@ -178,42 +144,36 @@
     const d8 = chessAfterMove.get('d8');
     const h8 = chessAfterMove.get('h8');
     const e8 = chessAfterMove.get('e8');
-
-    const forksQueenAndRook =
+    return Boolean(
       d8 && d8.color === 'b' && d8.type === 'q' &&
-      h8 && h8.color === 'b' && h8.type === 'r';
-    const kingOnE8 = e8 && e8.color === 'b' && e8.type === 'k';
-
-    return Boolean(forksQueenAndRook && kingOnE8);
+      h8 && h8.color === 'b' && h8.type === 'r' &&
+      e8 && e8.color === 'b' && e8.type === 'k'
+    );
   }
 
   function normalizePgn(rawText) {
     if (!rawText) return '';
     let text = rawText.replace(/\r\n?/g, '\n').trim();
-
     const firstMoveMatch = text.match(/(?:^|[\s\]])(1\.\s*(?:[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?|O-O(?:-O)?)[+#]?)/);
     if (firstMoveMatch) {
       const startIdx = firstMoveMatch.index + firstMoveMatch[0].indexOf('1.');
       text = text.slice(startIdx);
     }
-
-    text = text
+    return text
       .replace(/\{[^}]*\}/g, ' ')
       .replace(/\n+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-
-    return text;
   }
 
   function isBookMove(sanHistorySoFar) {
-    return OPENING_BOOK_LINES.some((line) => {
-      if (sanHistorySoFar.length > line.length) return false;
-      return sanHistorySoFar.every((san, idx) => san === line[idx]);
-    });
+    return OPENING_BOOK_LINES.some((line) => (
+      sanHistorySoFar.length <= line.length &&
+      sanHistorySoFar.every((san, idx) => san === line[idx])
+    ));
   }
 
-  let board = Chessboard('board', {
+  const board = Chessboard('board', {
     position: 'start',
     pieceTheme: 'https://chessboardjs.com/img/chesspieces/wikipedia/{piece}.png'
   });
@@ -240,18 +200,8 @@
     if (stockfish) return;
 
     const candidates = [
-      {
-        name: 'Stockfish 16.1 NNUE',
-        url: 'https://cdn.jsdelivr.net/npm/stockfish.js@0.10.0/stockfish-nnue-16-single.js'
-      },
-      {
-        name: 'Stockfish 16 NNUE',
-        url: 'https://unpkg.com/stockfish.js@0.10.0/stockfish-nnue-16-single.js'
-      },
-      {
-        name: 'Stockfish 10 (備援)',
-        url: 'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js'
-      }
+      { name: 'Local Stockfish', url: './stockfish.js' },
+      { name: 'Stockfish 10 (cdnjs)', url: 'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js' }
     ];
 
     for (const candidate of candidates) {
@@ -259,8 +209,8 @@
         const res = await fetch(candidate.url);
         if (!res.ok) continue;
         const code = await res.text();
-        const blob = new Blob([code], { type: 'application/javascript' });
-        const worker = new Worker(URL.createObjectURL(blob));
+        const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'application/javascript' })));
+        worker.onerror = (e) => console.error('Stockfish Worker error:', e);
 
         await new Promise((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error('UCI timeout')), 6000);
@@ -283,10 +233,10 @@
       }
     }
 
-    throw new Error('所有引擎 CDN 皆無法載入');
+    throw new Error('所有引擎來源皆無法載入');
   }
 
-  function evaluatePosition(fen, depth = 11, timeoutMs = 5000) {
+  function evaluatePosition(fen, depth = SEARCH_DEPTH, timeoutMs = 4500) {
     const turn = fen.split(' ')[1];
     const posCheck = new Chess(fen);
     if (posCheck.game_over()) {
@@ -391,9 +341,7 @@
     const chess = new Chess();
     const cleanedPgn = normalizePgn(rawPgn);
     let loaded = chess.load_pgn(cleanedPgn);
-    if (!loaded || chess.history().length === 0) {
-      loaded = chess.load_pgn(rawPgn);
-    }
+    if (!loaded || chess.history().length === 0) loaded = chess.load_pgn(rawPgn);
     if (!loaded || chess.history().length === 0) {
       alert('找不到有效的棋步，請確認內容包含從「1.」開始的走法！');
       return;
@@ -403,28 +351,29 @@
     analysisCompleted = false;
     gameHistory = [];
     currentMoveIdx = -1;
+    document.getElementById('move-list').innerHTML = '';
+    document.getElementById('sticker-layer').innerHTML = '';
+    renderBestMoveArrow('');
     btn.disabled = true;
     syncNavLock();
-    status.innerText = '正在載入現代 Stockfish NNUE 引擎...';
+    status.innerText = '正在載入引擎...';
 
     try {
       await initStockfish();
-
       const moves = chess.history({ verbose: true });
       chess.reset();
       const sanHistorySoFar = [];
-
-      let prevEval = await evaluatePosition(chess.fen(), 11);
+      let prevEval = await evaluatePosition(chess.fen(), SEARCH_DEPTH);
 
       for (let i = 0; i < moves.length; i++) {
-        status.innerText = `[${engineLabel}] 正在分析第 ${i + 1} / ${moves.length} 半步（分析完成前已鎖定翻頁）...`;
+        status.innerText = `[${engineLabel}] 正在分析第 ${i + 1} / ${moves.length} 半步（完成前已鎖定翻頁）...`;
         const m = moves[i];
         const playedUci = m.from + m.to + (m.promotion || '');
 
         chess.move(m);
         sanHistorySoFar.push(m.san);
         const currFen = chess.fen();
-        const currEval = await evaluatePosition(currFen, 11);
+        const currEval = await evaluatePosition(currFen, SEARCH_DEPTH);
         const label = classifyMove(prevEval, currEval, m, chess, playedUci, prevEval.bestMove, sanHistorySoFar);
 
         gameHistory.push({
@@ -446,7 +395,7 @@
       renderMoveList();
       goToMove(0);
     } catch (err) {
-      status.innerText = '分析發生錯誤，請檢查網路連線後重試';
+      status.innerText = '分析發生錯誤，請檢查網路連線或 Console';
       console.error(err);
     } finally {
       isAnalyzing = false;
@@ -473,7 +422,7 @@
 
   function highlightActiveMove(idx) {
     const container = document.getElementById('move-list');
-    document.querySelectorAll('.move-item').forEach(el => el.classList.remove('active'));
+    document.querySelectorAll('.move-item').forEach((el) => el.classList.remove('active'));
     const activeEl = document.getElementById(`move-${idx}`);
     if (activeEl && container) {
       activeEl.classList.add('active');
@@ -496,8 +445,8 @@
     const defs = svg.querySelector('defs');
     svg.innerHTML = '';
     if (defs) svg.appendChild(defs);
-
     if (!uci || uci.length < 4) return;
+
     const from = squareToCoords(uci.slice(0, 2));
     const to = squareToCoords(uci.slice(2, 4));
     if (!from || !to) return;
@@ -506,14 +455,12 @@
     const dy = to.y - from.y;
     const len = Math.hypot(dx, dy) || 1;
     const shorten = 0.24;
-    const x2 = to.x - (dx / len) * shorten;
-    const y2 = to.y - (dy / len) * shorten;
 
     const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
     line.setAttribute('x1', from.x);
     line.setAttribute('y1', from.y);
-    line.setAttribute('x2', x2);
-    line.setAttribute('y2', y2);
+    line.setAttribute('x2', to.x - (dx / len) * shorten);
+    line.setAttribute('y2', to.y - (dy / len) * shorten);
     line.setAttribute('stroke', '#46c86b');
     line.setAttribute('stroke-width', '0.18');
     line.setAttribute('stroke-linecap', 'round');
@@ -551,7 +498,7 @@
       document.getElementById('sticker-layer').innerHTML = '';
       renderBestMoveArrow('');
       updateEvalBar({ score: 0, isMate: false, mateIn: 0 });
-      document.querySelectorAll('.move-item').forEach(el => el.classList.remove('active'));
+      document.querySelectorAll('.move-item').forEach((el) => el.classList.remove('active'));
       syncNavLock();
       return;
     }
@@ -572,11 +519,8 @@
     const whitePct = evalToWhitePercent(evalData);
     const labelText = formatEval(evalData);
 
-    if (isMobile) {
-      whiteEl.style.width = `${whitePct}%`;
-    } else {
-      whiteEl.style.height = `${whitePct}%`;
-    }
+    if (isMobile) whiteEl.style.width = `${whitePct}%`;
+    else whiteEl.style.height = `${whitePct}%`;
 
     badgeEl.textContent = labelText;
     if (lastEvalText !== null && lastEvalText !== labelText) {
