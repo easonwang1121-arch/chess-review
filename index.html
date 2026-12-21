@@ -341,37 +341,37 @@
 
   // 以勝率差（Win% Loss）為主，搭配 MultiPV=2 唯一解判定 Great (!)
   function classifyMove(prevEval, currEval, move, chessAfterMove, playedUci, sanHistorySoFar) {
-    if (isAlienGambitFork(move, chessAfterMove)) return 'Alien';
-    if (isBookMove(sanHistorySoFar)) return 'Book';
+  if (isAlienGambitFork(move, chessAfterMove)) return 'Alien';
+  if (isBookMove(sanHistorySoFar)) return 'Book';
 
-    const prevWin = evalToWhitePercent(prevEval);
-    const currWin = evalToWhitePercent(currEval);
-    const moverPrevWin = move.color === 'w' ? prevWin : (100 - prevWin);
-    const moverCurrWin = move.color === 'w' ? currWin : (100 - currWin);
-    const winLoss = moverPrevWin - moverCurrWin;
+  const prevWin = evalToWhitePercent(prevEval);
+  const currWin = evalToWhitePercent(currEval);
+  const moverPrevWin = move.color === 'w' ? prevWin : (100 - prevWin);
+  const moverCurrWin = move.color === 'w' ? currWin : (100 - currWin);
+  const winLoss = Math.max(0, moverPrevWin - moverCurrWin);
 
-    const bestUci = prevEval.bestMove;
-    const isBestMove = Boolean(bestUci && playedUci === bestUci);
+  const bestUci = prevEval.bestMove;
+  const isBestMove = Boolean(bestUci && playedUci === bestUci);
 
-    let gapPct = 0;
-    if (prevEval.secondScore !== null) {
-      const pv1Win = scoreToMoverWinPercent(prevEval.score, move.color);
-      const pv2Win = scoreToMoverWinPercent(prevEval.secondScore, move.color);
-      gapPct = pv1Win - pv2Win;
-    }
-
-    if (isBestMove) {
-      if (move.captured && moverCurrWin >= 55 && gapPct >= 10) return 'Brilliant';
-      if (gapPct >= 14 && moverCurrWin >= 45) return 'Great';
-      if (winLoss <= 2.5) return 'Best';
-    }
-
-    if (winLoss <= 2.5) return 'Best';
-    if (winLoss <= 6.0) return 'Good';
-    if (winLoss <= 12.0) return 'Inaccuracy';
-    if (winLoss <= 20.0) return 'Mistake';
-    return 'Blunder';
+  let gapPct = 0;
+  if (prevEval.secondScore !== null) {
+    const pv1Win = scoreToMoverWinPercent(prevEval.score, move.color);
+    const pv2Win = scoreToMoverWinPercent(prevEval.secondScore, move.color);
+    gapPct = pv1Win - pv2Win;
   }
+
+  if (isBestMove) {
+    if (move.captured && moverCurrWin >= 55 && gapPct >= 10) return 'Brilliant';
+    if (gapPct >= 14 && moverCurrWin >= 45) return 'Great';
+    return 'Best';
+  }
+
+  if (winLoss <= 3.5) return 'Best';
+  if (winLoss <= 8.0) return 'Good';
+  if (winLoss <= 15.0) return 'Inaccuracy';
+  if (winLoss <= 24.0) return 'Mistake';
+  return 'Blunder';
+}
 
   function formatEval(evalData) {
     if (evalData.isMate) {
