@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>西洋棋單機複盤（穩定引擎＋Great＋箭頭＋橫向棋步）</title>
+<title>西洋棋單機複盤（對稱評級＋Great＋箭頭＋橫向棋步）</title>
 <link rel="stylesheet" href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css">
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background: #1e1e1e; color: #eee; margin: 0; padding: 16px; display: flex; flex-direction: column; align-items: center; }
@@ -200,40 +200,35 @@
     if (stockfish) return;
 
     const candidates = [
-      { name: 'Local Stockfish', url: './stockfish.js' },
       { name: 'Stockfish 10 (cdnjs)', url: 'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js' }
     ];
 
     for (const candidate of candidates) {
-      try {
-        const res = await fetch(candidate.url);
-        if (!res.ok) continue;
-        const code = await res.text();
-        const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'application/javascript' })));
-        worker.onerror = (e) => console.error('Stockfish Worker error:', e);
+      const res = await fetch(candidate.url);
+      if (!res.ok) continue;
+      const code = await res.text();
+      const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'application/javascript' })));
+      worker.onerror = (e) => console.error('Stockfish Worker error:', e);
 
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('UCI timeout')), 6000);
-          const onReady = (e) => {
-            if (typeof e.data === 'string' && e.data.includes('uciok')) {
-              clearTimeout(timer);
-              worker.removeEventListener('message', onReady);
-              resolve();
-            }
-          };
-          worker.addEventListener('message', onReady);
-          worker.postMessage('uci');
-        });
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('UCI timeout')), 6000);
+        const onReady = (e) => {
+          if (typeof e.data === 'string' && e.data.includes('uciok')) {
+            clearTimeout(timer);
+            worker.removeEventListener('message', onReady);
+            resolve();
+          }
+        };
+        worker.addEventListener('message', onReady);
+        worker.postMessage('uci');
+      });
 
-        stockfish = worker;
-        engineLabel = candidate.name;
-        return;
-      } catch (err) {
-        console.warn(`載入 ${candidate.name} 失敗，嘗試下一個來源...`, err);
-      }
+      stockfish = worker;
+      engineLabel = candidate.name;
+      return;
     }
 
-    throw new Error('所有引擎來源皆無法載入');
+    throw new Error('引擎載入失敗');
   }
 
   function evaluatePosition(fen, depth = SEARCH_DEPTH, timeoutMs = 4500) {
@@ -300,13 +295,15 @@
     if (isAlienGambitFork(move, chessAfterMove)) return 'Alien';
     if (isBookMove(sanHistorySoFar)) return 'Book';
 
-    const isWhiteMove = move.color === 'w';
-    const loss = isWhiteMove ? (prevEval.score - currEval.score) : (currEval.score - prevEval.score);
-    const gain = -loss;
+    const sign = move.color === 'w' ? 1 : -1;
+    const myPrev = prevEval.score * sign;
+    const myCurr = currEval.score * sign;
+    const loss = myPrev - myCurr;
+    const gain = myCurr - myPrev;
 
     if (playedUci === engineBestUci) {
-      if (move.captured && gain >= 150) return 'Brilliant';
-      if (gain >= 80 || Math.abs(currEval.score) >= 250) return 'Great';
+      if (move.captured && gain >= 150 && myCurr >= 50) return 'Brilliant';
+      if ((gain >= 80 && myCurr >= -50) || myCurr >= 250) return 'Great';
       return 'Best';
     }
     if (loss <= 20) return 'Best';
